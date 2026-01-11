@@ -30,31 +30,63 @@ class LogicEngine {
       // Build sandbox context
       const context = this._buildContext(agent, message);
 
-      // Create isolated context with frozen prototypes
-      // This prevents prototype pollution attacks
-      const isolatedContext = {};
+      // SECURITY: Create isolated context with prototype pollution protection
+      // We create safe wrapper objects that don't expose mutable prototypes
+      const isolatedContext = {
+        // Safe built-ins - frozen copies that can't pollute global prototypes
+        Object: Object.freeze({
+          keys: Object.keys,
+          values: Object.values,
+          entries: Object.entries,
+          assign: Object.assign,
+          freeze: Object.freeze,
+          fromEntries: Object.fromEntries,
+        }),
+        Array: Object.freeze({
+          isArray: Array.isArray,
+          from: Array.from,
+          of: Array.of,
+        }),
+        // Don't expose Function constructor (can be used to escape sandbox)
+        // JSON is safe
+        JSON: Object.freeze({
+          parse: JSON.parse,
+          stringify: JSON.stringify,
+        }),
+        // Safe value constructors
+        String,
+        Number,
+        Boolean,
+        Date,
+        Math,
+        // Prevent access to dangerous properties
+        eval: undefined,
+        Function: undefined,
+        constructor: undefined,
+        __proto__: undefined,
+        prototype: undefined,
+      };
 
-      // Freeze Object, Array, Function prototypes in the sandbox
-      isolatedContext.Object = Object.freeze({ ...Object });
-      isolatedContext.Array = Array;
-      isolatedContext.Function = Function;
+      // Copy safe context properties (ledger API, helpers, etc.)
+      // Filter out any dangerous properties that might have been added
+      for (const [key, value] of Object.entries(context)) {
+        if (!['__proto__', 'constructor', 'prototype'].includes(key)) {
+          isolatedContext[key] = value;
+        }
+      }
 
-      // Copy safe context properties
-      Object.assign(isolatedContext, context);
-
-      // Wrap script to prevent prototype access
+      // Wrap script in strict mode IIFE to prevent access to global scope
       const wrappedScript = `(function() {
         'use strict';
-        // Prevent prototype pollution
-        const frozenObject = Object;
-        const frozenArray = Array;
-        Object.freeze(frozenObject.prototype);
-        Object.freeze(frozenArray.prototype);
+        // Block prototype access attempts
+        const __proto__ = undefined;
+        const constructor = undefined;
+        const prototype = undefined;
 
         ${script}
       })()`;
 
-      // Create and run in context
+      // Create and run in isolated context
       vm.createContext(isolatedContext);
       const result = vm.runInContext(wrappedScript, isolatedContext, {
         timeout: this.timeout,

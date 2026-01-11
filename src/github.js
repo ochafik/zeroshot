@@ -42,8 +42,15 @@ class GitHub {
       return urlMatch[1];
     }
 
-    // Otherwise assume it's already a number
-    return issueRef;
+    // Validate that issueRef is a valid issue number (numeric only)
+    // This prevents command injection via malicious issue references
+    const numericMatch = String(issueRef).match(/^(\d+)$/);
+    if (numericMatch) {
+      return numericMatch[1];
+    }
+
+    // Invalid format - throw error instead of passing unsanitized input
+    throw new Error(`Invalid issue reference: ${issueRef}. Expected issue number or GitHub issue URL.`);
   }
 
   /**

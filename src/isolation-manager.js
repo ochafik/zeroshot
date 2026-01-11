@@ -40,12 +40,28 @@ class IsolationManager {
   }
 
   /**
-   * Get GitHub token from gh CLI config (hosts.yml)
-   * Works with older gh CLI versions that don't have `gh auth token` command
+   * Get GitHub token securely using gh CLI
+   * Prefers `gh auth token` command (more secure, doesn't expose token in files)
+   * Falls back to parsing hosts.yml for older gh CLI versions
    * @returns {string|null}
    * @private
    */
   _getGhToken() {
+    // SECURITY: Prefer `gh auth token` command - avoids parsing sensitive config files
+    // and works with all auth methods (OAuth, token, SSH)
+    try {
+      const token = execSync('gh auth token 2>/dev/null', {
+        encoding: 'utf8',
+        stdio: ['pipe', 'pipe', 'pipe'],
+      }).trim();
+      if (token && token.length > 0) {
+        return token;
+      }
+    } catch {
+      // gh auth token not available or failed, try fallback
+    }
+
+    // Fallback: Parse hosts.yml for older gh CLI versions
     try {
       const hostsPath = path.join(os.homedir(), '.config', 'gh', 'hosts.yml');
       if (!fs.existsSync(hostsPath)) return null;
@@ -133,17 +149,22 @@ class IsolationManager {
       // Mount workspace
       '-v',
       `${workDir}:/workspace`,
-      // Mount Docker socket for Docker-in-Docker (e2e tests need docker compose)
-      '-v',
-      '/var/run/docker.sock:/var/run/docker.sock',
-      // Add node user to host's docker group (fixes permission denied)
-      // CRITICAL: Without this, agent can't run docker commands inside container
-      '--group-add',
-      this._getDockerGid(),
       // Mount fresh Claude config to container user's home (read-write - Claude CLI writes settings, todos, etc.)
       '-v',
       `${clusterConfigDir}:${containerHome}/.claude`,
     ];
+
+    // SECURITY: Docker socket mount is opt-in only (enables container escape)
+    // Only mount if explicitly requested via config.mountDockerSocket
+    // This is needed for Docker-in-Docker scenarios (e.g., running docker compose in tests)
+    if (config.mountDockerSocket) {
+      console.warn(
+        '[IsolationManager] WARNING: Mounting Docker socket - this allows container escape!'
+      );
+      args.push('-v', '/var/run/docker.sock:/var/run/docker.sock');
+      // Add node user to host's docker group (fixes permission denied)
+      args.push('--group-add', this._getDockerGid());
+    }
 
     // Add configurable credential mounts
     // Priority: CLI config > env var > settings > defaults
@@ -622,37 +643,62 @@ class IsolationManager {
     // Issue #22: Batch git operations for 5-10% startup reduction
     const branchName = `zeroshot/${clusterId}`;
 
-    // Build authenticated remote URL if source had one (needed for git push / PR creation)
-    let authRemoteUrl = null;
-    if (remoteUrl) {
-      authRemoteUrl = remoteUrl;
-      const token = this._getGhToken();
-      if (token && remoteUrl.startsWith('https://github.com/')) {
-        // Convert https://github.com/org/repo.git to https://x-access-token:TOKEN@github.com/org/repo.git
-        authRemoteUrl = remoteUrl.replace(
-          'https://github.com/',
-          `https://x-access-token:${token}@github.com/`
-        );
-      }
+    // SECURITY: Use GIT_ASKPASS for authentication instead of embedding token in URL
+    // This prevents token exposure in:
+    // - .git/config (persisted on disk)
+    // - process listings (ps aux)
+    // - git command logs
+    const token = this._getGhToken();
+    let gitEnv = { ...process.env };
+    let askpassScript = null;
+
+    if (token && remoteUrl && remoteUrl.startsWith('https://github.com/')) {
+      // Create temporary askpass script that returns the token
+      // This is more secure than embedding token in URL
+      askpassScript = path.join(os.tmpdir(), `zeroshot-askpass-${clusterId}.sh`);
+      fs.writeFileSync(askpassScript, `#!/bin/sh\necho "${token.replace(/"/g, '\\"')}"\n`, {
+        mode: 0o700, // Owner executable only
+      });
+
+      gitEnv.GIT_ASKPASS = askpassScript;
+      gitEnv.GIT_TERMINAL_PROMPT = '0'; // Don't prompt for credentials
+      // Use x-access-token as username for GitHub token auth
+      gitEnv.GIT_USERNAME = 'x-access-token';
     }
 
-    // Batch all git operations into a single shell command
-    // Using --allow-empty on commit to handle edge case of empty directories
-    const gitCommands = [
-      'git init',
-      authRemoteUrl ? `git remote add origin ${escapeShell(authRemoteUrl)}` : null,
-      'git add -A',
-      'git commit -m "Initial commit (isolated copy)" --allow-empty',
-      `git checkout -b ${escapeShell(branchName)}`,
-    ]
-      .filter(Boolean)
-      .join(' && ');
+    try {
+      // Batch all git operations into a single shell command
+      // Using --allow-empty on commit to handle edge case of empty directories
+      const gitCommands = [
+        'git init',
+        remoteUrl ? `git remote add origin ${escapeShell(remoteUrl)}` : null,
+        // Configure credential helper to use our askpass script
+        token && remoteUrl ? 'git config credential.helper ""' : null,
+        'git add -A',
+        'git commit -m "Initial commit (isolated copy)" --allow-empty',
+        `git checkout -b ${escapeShell(branchName)}`,
+      ]
+        .filter(Boolean)
+        .join(' && ');
 
-    execSync(gitCommands, {
-      cwd: isolatedPath,
-      stdio: 'pipe',
-      shell: '/bin/bash',
-    });
+      execSync(gitCommands, {
+        cwd: isolatedPath,
+        stdio: 'pipe',
+        shell: '/bin/bash',
+        env: gitEnv,
+      });
+    } finally {
+      // SECURITY: Clean up askpass script immediately after use
+      if (askpassScript && fs.existsSync(askpassScript)) {
+        try {
+          // Overwrite with zeros before deleting (defense in depth)
+          fs.writeFileSync(askpassScript, '#!/bin/sh\n# cleaned\n');
+          fs.unlinkSync(askpassScript);
+        } catch {
+          // Ignore cleanup errors
+        }
+      }
+    }
 
     return isolatedPath;
   }

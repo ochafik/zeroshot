@@ -2342,8 +2342,25 @@ program
       // Find original task
       const issueOpened = messages.find((m) => m.topic === 'ISSUE_OPENED');
       const taskText = issueOpened?.content?.text || 'Unknown task';
-      const issueNumber = issueOpened?.content?.data?.issue_number;
-      const issueTitle = issueOpened?.content?.data?.title || 'Implementation';
+      const rawIssueNumber = issueOpened?.content?.data?.issue_number;
+      const rawIssueTitle = issueOpened?.content?.data?.title || 'Implementation';
+
+      // SECURITY: Sanitize issue data before embedding in shell command templates
+      // This prevents command injection if issue title/number contains shell metacharacters
+      const escapeForShell = (str) => {
+        if (!str) return str;
+        // Replace characters that could break out of shell strings
+        return String(str)
+          .replace(/\\/g, '\\\\') // Escape backslashes first
+          .replace(/"/g, '\\"') // Escape double quotes
+          .replace(/\$/g, '\\$') // Escape dollar signs (prevents variable expansion)
+          .replace(/`/g, '\\`') // Escape backticks (prevents command substitution)
+          .replace(/!/g, '\\!'); // Escape exclamation (history expansion in some shells)
+      };
+
+      // Validate issue number is numeric only
+      const issueNumber = rawIssueNumber && /^\d+$/.test(String(rawIssueNumber)) ? rawIssueNumber : null;
+      const issueTitle = escapeForShell(rawIssueTitle);
 
       // Find what's been done
       const agentOutputs = messages.filter((m) => m.topic === 'AGENT_OUTPUT');

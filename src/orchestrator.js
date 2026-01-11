@@ -1807,23 +1807,45 @@ Continue from where you left off. Review your previous output to understand what
       throw new Error('update_agent operation missing updates object');
     }
 
+    // SECURITY: Sanitize updates to prevent prototype pollution attacks
+    // Remove dangerous properties that could modify object prototypes
+    const dangerousKeys = ['__proto__', 'constructor', 'prototype'];
+    const sanitizedUpdates = {};
+    for (const [key, value] of Object.entries(updates)) {
+      if (!dangerousKeys.includes(key)) {
+        // Also check for nested objects
+        if (value && typeof value === 'object' && !Array.isArray(value)) {
+          sanitizedUpdates[key] = {};
+          for (const [nestedKey, nestedValue] of Object.entries(value)) {
+            if (!dangerousKeys.includes(nestedKey)) {
+              sanitizedUpdates[key][nestedKey] = nestedValue;
+            }
+          }
+        } else {
+          sanitizedUpdates[key] = value;
+        }
+      } else {
+        console.warn(`[Orchestrator] SECURITY: Blocked prototype pollution attempt via key: ${key}`);
+      }
+    }
+
     const agent = cluster.agents.find((a) => a.id === agentId);
     if (!agent) {
       throw new Error(`update_agent: Agent ${agentId} not found`);
     }
 
-    // Apply updates to agent config
-    Object.assign(agent.config, updates);
+    // Apply sanitized updates to agent config
+    Object.assign(agent.config, sanitizedUpdates);
 
     // Also update in cluster.config.agents for persistence
     if (cluster.config.agents) {
       const configAgent = cluster.config.agents.find((a) => a.id === agentId);
       if (configAgent) {
-        Object.assign(configAgent, updates);
+        Object.assign(configAgent, sanitizedUpdates);
       }
     }
 
-    this._log(`    ✓ Updated agent: ${agentId} (fields: ${Object.keys(updates).join(', ')})`);
+    this._log(`    ✓ Updated agent: ${agentId} (fields: ${Object.keys(sanitizedUpdates).join(', ')})`);
   }
 
   /**
