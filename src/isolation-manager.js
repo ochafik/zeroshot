@@ -175,9 +175,18 @@ class IsolationManager {
         // CLI override
         mountConfig = config.mounts;
       } else if (process.env.ZEROSHOT_DOCKER_MOUNTS) {
-        // Environment override
+        // Environment override with validation
         try {
-          mountConfig = JSON.parse(process.env.ZEROSHOT_DOCKER_MOUNTS);
+          const parsed = JSON.parse(process.env.ZEROSHOT_DOCKER_MOUNTS);
+          // SECURITY: Validate parsed config to prevent malicious mount injection
+          const { validateMountConfig } = require('../lib/docker-config');
+          const validationError = validateMountConfig(parsed);
+          if (validationError) {
+            console.warn(`[IsolationManager] Invalid ZEROSHOT_DOCKER_MOUNTS: ${validationError}, using settings`);
+            mountConfig = settings.dockerMounts;
+          } else {
+            mountConfig = parsed;
+          }
         } catch {
           console.warn('[IsolationManager] Invalid ZEROSHOT_DOCKER_MOUNTS JSON, using settings');
           mountConfig = settings.dockerMounts;

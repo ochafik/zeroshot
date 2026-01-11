@@ -153,9 +153,9 @@ function runUpdate() {
 
     console.log('\n📥 Installing update...');
 
+    // SECURITY: Removed unnecessary shell: true - command is hardcoded, no shell needed
     const proc = spawn('npm', ['install', '-g', '@covibes/zeroshot@latest'], {
       stdio: 'inherit',
-      shell: true,
     });
 
     proc.on('close', (code) => {

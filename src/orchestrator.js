@@ -1901,7 +1901,20 @@ Continue from where you left off. Review your previous output to understand what
       this._log(`    ✓ Resolved template: ${base} → ${loadedConfig.agents?.length || 0} agent(s)`);
     } else if (typeof config === 'string') {
       // Static config - load directly from file
+      // SECURITY: Validate config name to prevent path traversal attacks
+      // Only allow alphanumeric, dash, underscore, and forward slash (for subdirs)
+      if (!/^[\w\-/]+$/.test(config)) {
+        throw new Error(`Invalid config name: ${config}. Only alphanumeric, dash, underscore, and slash allowed.`);
+      }
+
       const configPath = path.join(templatesDir, `${config}.json`);
+
+      // SECURITY: Verify resolved path is still within templatesDir
+      const resolvedPath = path.resolve(configPath);
+      const resolvedTemplatesDir = path.resolve(templatesDir);
+      if (!resolvedPath.startsWith(resolvedTemplatesDir + path.sep)) {
+        throw new Error(`Config path traversal blocked: ${config}`);
+      }
 
       if (!fs.existsSync(configPath)) {
         throw new Error(`Config not found: ${config} (looked in ${configPath})`);
